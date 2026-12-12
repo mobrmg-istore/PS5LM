@@ -1120,7 +1120,8 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     // measuring headroom: decode speedup (+8-27% on Qwen 3.8, +40-60% on MoE)
     // beats a wider prompt batch, while never shrinking context or KV precision.
     double mtp_kv_gib = 0.0;
-    if (p.fits && m.decision.empty() && m.n_nextn > 0 && m.has_mtp && m.n_layer > 0 && mtp_supported_arch(m.arch)) {
+    if (p.fits && dflash_path.empty() && m.decision.empty() && m.n_nextn > 0 && m.has_mtp && m.n_layer > 0 &&
+        mtp_supported_arch(m.arch)) {
         const double per_layer = kv_bytes_per_token(m, p.kv_type) / (double) std::max<uint32_t>(1u, m.n_kv_layers());
         const double kv_extra  = (double) m.n_nextn * per_layer * (double) p.ctx / kGiB;
         const double mtp_extra = kv_extra + 0.15;  // 1-layer draft context KV + compute reserve
@@ -1216,7 +1217,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
 
     // MTP on a streamed MoE plan: the block above ran before the stream fallback.
     // Take the draft KV from the plan's own headroom only, never from the MoE cache.
-    if (p.moe_stream && !p.mtp && m.decision.empty() && m.n_nextn > 0 && m.has_mtp && m.n_layer > 0 &&
+    if (p.moe_stream && !p.mtp && dflash_path.empty() && m.decision.empty() && m.n_nextn > 0 && m.has_mtp && m.n_layer > 0 &&
         mtp_supported_arch(m.arch)) {
         const double per_layer = kv_bytes_per_token(m, p.kv_type) / (double) std::max<uint32_t>(1u, m.n_kv_layers());
         const double kv_extra  = (double) m.n_nextn * per_layer * (double) p.ctx / kGiB;
