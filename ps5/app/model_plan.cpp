@@ -1159,6 +1159,18 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
         }
     }
 
+    // MTP on a streamed MoE plan: the block above ran before the stream fallback,
+    // so try again here by trading 512 MiB of the MoE cache for the draft head.
+    if (p.moe_stream && !p.mtp && m.decision.empty() && m.n_nextn > 0 && m.has_mtp && m.n_layer > 0 &&
+        mtp_supported_arch(m.arch) && p.moe_cache_mib > 4096) {
+        const double per_layer = kv_bytes_per_token(m, p.kv_type) / (double) std::max<uint32_t>(1u, m.n_kv_layers());
+        const double kv_extra  = (double) m.n_nextn * per_layer * (double) p.ctx / kGiB;
+        p.mtp           = true;
+        p.moe_cache_mib -= 512;
+        p.kv_gib       += kv_extra;
+        p.total_gib    += kv_extra + 0.15 - 0.5;
+    }
+
     char why[224];
     if (!p.fits) {
         p.total_gib = p.weights_gib + p.state_gib + p.reserve_gib;
