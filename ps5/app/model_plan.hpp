@@ -125,6 +125,7 @@ struct Plan {
     bool        moe_stream  = false;  // oversized sparse MoE: stream cold experts via --moe-stream
     bool        stream_rows = false;  // stream large row-indexed PLE/embedding tables (LLAMA_STREAM_ROWS)
     bool        mtp  = false;  // built-in NextN/MTP speculative decoding (--spec-type draft-mtp)
+    bool        dflash = false;  // external DFlash draft model (--spec-type draft-dflash)
     uint32_t    ctx  = 0;
     uint32_t    ubatch = 0;
     uint32_t    moe_cache_mib = 0;    // GPU MoE LRU cache budget when moe_stream is true

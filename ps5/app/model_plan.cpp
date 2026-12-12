@@ -830,6 +830,60 @@ bool mtp_supported_arch(const std::string & arch) {
            arch == "bailingmoe3" || arch == "nemotron_h_moe";
 }
 
+// An external DFlash draft model beside the target ("dflash <name>.gguf",
+// "<name>-DFlash.gguf"): llama.cpp takes it with -md and --spec-type draft-dflash.
+// Prefer the draft whose name shares the most tokens with the target's file name.
+std::string find_dflash_draft(const std::string & model_path) {
+    const size_t slash = model_path.find_last_of('/');
+    const std::string dir = slash == std::string::npos ? "." : model_path.substr(0, slash);
+    const std::string base = lower(model_path.substr(slash == std::string::npos ? 0 : slash + 1));
+    std::vector<std::string> tokens;
+    std::string tok;
+    for (unsigned char c : base) {
+        if (std::isalnum(c)) {
+            tok += (char) std::tolower(c);
+        } else if (!tok.empty()) {
+            if (tok.size() >= 3) tokens.push_back(tok);
+            tok.clear();
+        }
+    }
+    if (tok.size() >= 3) tokens.push_back(tok);
+
+    DIR * d = opendir(dir.c_str());
+    if (!d) {
+        return {};
+    }
+    std::string best;
+    int best_score = -1;
+    int seen = 0;
+    while (dirent * e = readdir(d)) {
+        const std::string name = e->d_name;
+        const std::string low = lower(name);
+        if (low.size() < 6 || low.substr(low.size() - 5) != ".gguf" || low.find("dflash") == std::string::npos) {
+            continue;
+        }
+        if (low == base) {
+            continue;  // the target itself
+        }
+        int score = 0;
+        for (const auto & t : tokens) {
+            if (low.find(t) != std::string::npos) {
+                score++;
+            }
+        }
+        seen++;
+        if (score > best_score) {
+            best_score = score;
+            best = dir + "/" + name;
+        }
+    }
+    closedir(d);
+    if (seen == 1) {
+        return best;
+    }
+    return best_score > 0 ? best : std::string();
+}
+
 Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, uint32_t ubatch,
                 const char * disk_cache_mode, uint32_t disk_cache_mib, const char * disk_cache_dir) {
     if (kv_force && (*kv_force == '\0' || std::strcmp(kv_force, "auto") == 0)) {
@@ -839,6 +893,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     if (dmode != "auto" && dmode != "on" && dmode != "off") {
         dmode = "off";
     }
+    const std::string dflash_path = find_dflash_draft(m.path);
     // #102-A: compute disk_supported immediately so disabled/unavailable disk cache cannot alter planning.
     const bool disk_supported = m.decision.empty() && disk_cache_dir && *disk_cache_dir && disk_cache_mib > 0;
     if (!disk_supported) {
@@ -1159,6 +1214,23 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
         }
     }
 
+    // External DFlash draft: a small block-diffusion model beside the target.
+    // Use it when it fits (and over the built-in MTP head); in the streamed case
+    // it trades 512 MiB of MoE cache, like any draft that needs room.
+    if (!dflash_path.empty() && !p.mtp && m.decision.empty() && p.fits && !wide && !causal_vision) {
+        constexpr double kDraftGib = 0.35;  // draft weights + draft KV + reserve
+        if (p.moe_stream) {
+            if (p.moe_cache_mib > 4096) {
+                p.moe_cache_mib -= 512;
+                p.total_gib += kDraftGib - 0.5;
+                p.dflash = true;
+            }
+        } else if (budget_gib - p.total_gib >= kDraftGib) {
+            p.total_gib += kDraftGib;
+            p.dflash = true;
+        }
+    }
+
     char why[224];
     if (!p.fits) {
         p.total_gib = p.weights_gib + p.state_gib + p.reserve_gib;
@@ -1182,6 +1254,9 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     }
     if (disk_enabled) {
         why_extra += " + disk";
+    }
+    if (p.dflash) {
+        why_extra += ", DFlash";
     }
     if (p.moe_stream) {
         std::snprintf(why, sizeof(why), "%uk context, %s cache, %u MiB MoE stream%s%s%s: %.1f of %.1f GiB",
@@ -1218,6 +1293,9 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     if (p.mtp) {
         p.args.insert(p.args.end(), { "--spec-type", "draft-mtp", "--spec-draft-n-max", "2",
                                       "--spec-draft-backend-sampling" });
+    }
+    if (p.dflash) {
+        p.args.insert(p.args.end(), { "-md", dflash_path, "--spec-type", "draft-dflash", "--spec-draft-n-max", "15" });
     }
     if (!m.mmproj.empty()) {
         p.args.insert(p.args.end(), { "--mmproj", m.mmproj });
