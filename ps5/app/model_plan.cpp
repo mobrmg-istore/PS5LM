@@ -1214,18 +1214,25 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
         }
     }
 
+    // MTP on a streamed MoE plan: the block above ran before the stream fallback.
+    // Take the draft KV from the plan's own headroom only, never from the MoE cache.
+    if (p.moe_stream && !p.mtp && m.decision.empty() && m.n_nextn > 0 && m.has_mtp && m.n_layer > 0 &&
+        mtp_supported_arch(m.arch)) {
+        const double per_layer = kv_bytes_per_token(m, p.kv_type) / (double) std::max<uint32_t>(1u, m.n_kv_layers());
+        const double kv_extra  = (double) m.n_nextn * per_layer * (double) p.ctx / kGiB;
+        const double need      = kv_extra + 0.15;
+        if (budget_gib - p.total_gib >= need) {
+            p.mtp       = true;
+            p.kv_gib   += kv_extra;
+            p.total_gib += need;
+        }
+    }
+
     // External DFlash draft: a small block-diffusion model beside the target.
-    // Use it when it fits (and over the built-in MTP head); in the streamed case
-    // it trades 512 MiB of MoE cache, like any draft that needs room.
+    // Use it when it fits (and over the built-in MTP head), from headroom only.
     if (!dflash_path.empty() && !p.mtp && m.decision.empty() && p.fits && !wide && !causal_vision) {
         constexpr double kDraftGib = 0.35;  // draft weights + draft KV + reserve
-        if (p.moe_stream) {
-            if (p.moe_cache_mib > 4096) {
-                p.moe_cache_mib -= 512;
-                p.total_gib += kDraftGib - 0.5;
-                p.dflash = true;
-            }
-        } else if (budget_gib - p.total_gib >= kDraftGib) {
+        if (budget_gib - p.total_gib >= kDraftGib) {
             p.total_gib += kDraftGib;
             p.dflash = true;
         }
